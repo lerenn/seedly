@@ -146,6 +146,7 @@ function Login({
 
 function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () => void }) {
   const [user, setUser] = useState(initialUser)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [panel, setPanel] = useState<Panel>('torrents')
   const [torrents, setTorrents] = useState<TorrentView[]>([])
   const [users, setUsers] = useState<User[]>([])
@@ -236,6 +237,12 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
 
   const selected = torrents.find((t) => t.id === selectedId) ?? null
 
+  function navigate(next: Panel) {
+    setPanel(next)
+    setMenuOpen(false)
+    setSelectedId(null)
+  }
+
   async function onUpload(files: File[]) {
     if (files.length === 0) return
     setUploadFailures([])
@@ -258,18 +265,26 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
   ]
 
   return (
-    <div className="app">
+    <div className={menuOpen ? 'app menu-open' : 'app'}>
       <aside className="sidebar">
         <div className="sidebar-brand">
           <img className="brand-mark" src="/logo.png" alt="" width={28} height={28} />
           <span>Seedly</span>
+          <button
+            type="button"
+            className="ghost menu-toggle"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen(!menuOpen)}
+          >
+            {menuOpen ? 'Close' : 'Menu'}
+          </button>
         </div>
 
         <nav className="sidebar-nav" aria-label="Main">
           <button
             type="button"
             className={panel === 'torrents' ? 'nav-item active' : 'nav-item'}
-            onClick={() => setPanel('torrents')}
+            onClick={() => navigate('torrents')}
           >
             <span>Torrents</span>
             <span className="count">{counts.all}</span>
@@ -278,7 +293,7 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
             <button
               type="button"
               className={panel === 'users' ? 'nav-item active' : 'nav-item'}
-              onClick={() => setPanel('users')}
+              onClick={() => navigate('users')}
             >
               <span>Users</span>
               <span className="count">{users.length}</span>
@@ -288,7 +303,7 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
             <button
               type="button"
               className={panel === 'trackers' ? 'nav-item active' : 'nav-item'}
-              onClick={() => setPanel('trackers')}
+              onClick={() => navigate('trackers')}
             >
               <span>Trackers</span>
             </button>
@@ -297,7 +312,7 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
             <button
               type="button"
               className={panel === 'settings' ? 'nav-item active' : 'nav-item'}
-              onClick={() => setPanel('settings')}
+              onClick={() => navigate('settings')}
             >
               <span>Settings</span>
             </button>
@@ -312,7 +327,10 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
                 key={f.id}
                 type="button"
                 className={filter === f.id ? 'nav-item active' : 'nav-item'}
-                onClick={() => setFilter(f.id)}
+                onClick={() => {
+                  setFilter(f.id)
+                  navigate('torrents')
+                }}
               >
                 <span>{f.label}</span>
                 <span className="count">{counts[f.id]}</span>
@@ -326,7 +344,10 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
             <div className="sidebar-label">View as</div>
             <select
               value={viewOwnerId}
-              onChange={(e) => setViewOwnerId(Number(e.target.value))}
+              onChange={(e) => {
+                setViewOwnerId(Number(e.target.value))
+                navigate('torrents')
+              }}
             >
               <option value={user.id}>Me ({user.display_name || user.username})</option>
               {users
@@ -515,7 +536,7 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
                           <td className="col-num">{formatRatio(t.stats.uploaded, t.stats.downloaded)}</td>
                           <td className="col-peers">{t.stats.peers}</td>
                           <td className="col-size">{formatBytes(t.stats.total_length)}</td>
-                          <td className="col-added">{formatDateTime(t.created_at)}</td>
+                          <td className="col-added" data-label="Added">{formatDateTime(t.created_at)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -783,7 +804,7 @@ function UsersPanel({
               <tbody>
                 {users.map((u) => (
                   <tr key={u.id}>
-                    <td>
+                    <td data-label="Username">
                       {editingId === u.id ? (
                         <input
                           value={editName}
@@ -799,7 +820,7 @@ function UsersPanel({
                         </div>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Display name">
                       {editingDisplayNameId === u.id ? (
                         <div className="detail-actions">
                           <input
@@ -839,11 +860,11 @@ function UsersPanel({
                         </div>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Role">
                       <span className={`pill ${u.role}`}>{u.role}</span>
                     </td>
-                    <td className="col-num">{new Date(u.created_at).toLocaleString()}</td>
-                    <td>
+                    <td data-label="Created" className="col-num">{new Date(u.created_at).toLocaleString()}</td>
+                    <td data-label="Actions">
                       <div className="detail-actions">
                         {editingId === u.id ? (
                           <>
@@ -1096,10 +1117,10 @@ function TrackersPanel({ onError, error }: { onError: (msg: string) => void; err
                 <tbody>
                   {overview.present.map((row) => (
                     <tr key={row.host}>
-                      <td className="mono">{row.host}</td>
-                      <td className="col-num">{row.torrent_count}</td>
-                      <td className="col-num">{row.user_count}</td>
-                      <td>
+                      <td data-label="Tracker" className="mono">{row.host}</td>
+                      <td data-label="Torrents" className="col-num">{row.torrent_count}</td>
+                      <td data-label="Users" className="col-num">{row.user_count}</td>
+                      <td data-label="Status">
                         {row.danger_count > 0 ? (
                           <button
                             type="button"
