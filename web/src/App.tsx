@@ -6,6 +6,12 @@ import './App.css'
 type Filter = 'all' | TorrentStatus
 type Panel = 'torrents' | 'users' | 'trackers' | 'settings'
 
+function statusLabel(t: TorrentView) {
+  return t.status === 'downloading' && t.stats.progress >= 1 && !t.stats.complete
+    ? 'Verifying'
+    : t.status
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
@@ -523,7 +529,7 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
                             <div className="hash">{t.info_hash.slice(0, 16)}</div>
                           </td>
                           <td className="col-status">
-                            <span className={`pill ${t.status}`}>{t.status}</span>
+                            <span className={`pill ${t.status}`}>{statusLabel(t)}</span>
                           </td>
                           <td className="col-progress">
                             <div className="progress">
@@ -561,7 +567,7 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
                   <dl>
                     <div>
                       <dt>Status</dt>
-                      <dd>{selected.status}</dd>
+                      <dd>{statusLabel(selected)}</dd>
                     </div>
                     <div>
                       <dt>Progress</dt>
@@ -630,15 +636,9 @@ function Dashboard({ user: initialUser, onLogout }: { user: User; onLogout: () =
                     </button>
                   </div>
                   <FileManager
-                    key={selected.id}
+                    key={`${selected.id}-${selected.stats.complete}`}
                     torrentId={selected.id}
-                    zipUrl={
-                      selected.stats.complete ||
-                      selected.status === 'seeding' ||
-                      selected.completed_at
-                        ? api.downloadUrl(selected.id)
-                        : undefined
-                    }
+                    zipUrl={selected.stats.complete ? api.downloadUrl(selected.id) : undefined}
                   />
                 </aside>
               ) : null}
