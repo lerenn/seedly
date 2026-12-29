@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anacrolix/generics"
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
@@ -114,7 +115,7 @@ func TestReaddRechecksRetainedPartFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pc.Set(metainfo.PieceKey{InfoHash: mi.HashInfoBytes(), Index: 0}, false); err != nil {
+	if err := pc.Set(metainfo.PieceKey{InfoHash: mi.HashInfoBytes(), Index: 0}, generics.Some(false)); err != nil {
 		t.Fatal(err)
 	}
 	if err := pc.Close(); err != nil {
@@ -170,4 +171,50 @@ func TestResumeRejectsUnverifiedData(t *testing.T) {
 	if paused.CompletedAt != nil || paused.Stats.Complete {
 		t.Fatal("stale completion after pause")
 	}
+}
+
+// A webseed bypasses tracker discovery. Exercise a private torrent with a
+// long announce interval to catch reuse of the dropped torrent's session.
+func TestReaddAnnouncesToTracker(t *testing.T) {
+	events := make(chan string, 16)
+	tracker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		events <- r.URL.Query().Get("event")
+		w.Write([]byte("d8:intervali3600e5:peers0:e"))
+	}))
+	t.Cleanup(tracker.Close)
+	e, owner, meta, _ := testTorrent(t, false)
+	mi, err := metainfo.Load(bytes.NewReader(meta))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi.Announce = tracker.URL + "/announce"
+	var buf bytes.Buffer
+	if err := mi.Write(&buf); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(want string) {
+		t.Helper()
+		select {
+		case got := <-events:
+			if got != want {
+				t.Fatalf("tracker event %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %q tracker event", want)
+		}
+	}
+	ctx := t.Context()
+	v, err := e.AddFromTorrentFile(ctx, owner, buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect("started")
+	if err := e.Delete(ctx, v.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	expect("stopped")
+	if _, err := e.AddFromTorrentFile(ctx, owner, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	expect("started")
 }

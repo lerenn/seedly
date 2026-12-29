@@ -68,7 +68,7 @@ func New(database *db.DB, metaPath, downloadsPath string) (*Engine, error) {
 
 	cfg := torrent.NewDefaultClientConfig()
 	cfg.DataDir = downloadsPath
-	cfg.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: downloadsPath})
+	cfg.DefaultStorage = fileStorage(downloadsPath)
 	cfg.Seed = true
 	cfg.ListenPort = 0
 	cfg.NoDefaultPortForwarding = true
@@ -242,6 +242,12 @@ func (e *Engine) AddFromTorrentFile(ctx context.Context, ownerID int64, torrentB
 	return e.view(rec), nil
 }
 
+func fileStorage(dir string) storage.ClientImplCloser {
+	// FTP and the file manager can change files under the torrent client.
+	// Keep using regular file I/O so truncation cannot invalidate a mapping.
+	return storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: dir, DisableMmap: true})
+}
+
 func (e *Engine) addFromMetaFile(metaPath, dataDir string) (*torrent.Torrent, error) {
 	mi, err := metainfo.LoadFromFile(metaPath)
 	if err != nil {
@@ -255,7 +261,7 @@ func (e *Engine) addFromMetaFile(metaPath, dataDir string) (*torrent.Torrent, er
 	// Let the file store infer finished files and recheck remaining .part
 	// pieces. A persistent per-torrent completion DB stays locked after
 	// Drop and can suppress checks for pieces marked incomplete on reopen.
-	spec.Storage = storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: dataDir})
+	spec.Storage = fileStorage(dataDir)
 	tt, _, err := e.client.AddTorrentSpec(spec)
 	if err != nil {
 		return nil, err
