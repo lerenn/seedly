@@ -18,7 +18,7 @@ func WriteContent(w http.ResponseWriter, tt *torrent.Torrent, dataDir string) er
 	if tt == nil || tt.Info() == nil {
 		return fmt.Errorf("torrent not ready")
 	}
-	if tt.BytesCompleted() < tt.Length() {
+	if !tt.Complete().Bool() {
 		return fmt.Errorf("torrent incomplete")
 	}
 

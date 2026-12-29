@@ -25,7 +25,7 @@ type Engine struct {
 	mu            sync.Mutex
 	byID          map[int64]*liveTorrent
 	flushMu       sync.Mutex
-	addMu         sync.Mutex
+	lifecycleMu   sync.Mutex
 	done          chan struct{}
 }
 
@@ -68,7 +68,7 @@ func New(database *db.DB, metaPath, downloadsPath string) (*Engine, error) {
 
 	cfg := torrent.NewDefaultClientConfig()
 	cfg.DataDir = downloadsPath
-	cfg.DefaultStorage = storage.NewFile(downloadsPath)
+	cfg.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: downloadsPath})
 	cfg.Seed = true
 	cfg.ListenPort = 0
 	cfg.NoDefaultPortForwarding = true
@@ -156,11 +156,9 @@ func (e *Engine) Reload(ctx context.Context) error {
 			_ = e.db.UpdateTorrentStatus(ctx, t.ID, db.StatusError, err.Error(), nil)
 			continue
 		}
-		tt.DownloadAll()
-		e.mu.Lock()
-		e.byID[t.ID] = &liveTorrent{tt: tt}
-		e.mu.Unlock()
-		go e.watchCompletion(t.ID, tt)
+		if err := e.start(ctx, &t, tt); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -186,8 +184,8 @@ func (e *Engine) AddFromTorrentFile(ctx context.Context, ownerID int64, torrentB
 	}
 
 	// Serialize adds so concurrent uploads can't both claim the same free space.
-	e.addMu.Lock()
-	defer e.addMu.Unlock()
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
 
 	// Meta and data paths are keyed by owner + info hash, so a re-add would write
 	// over an existing torrent's files. Reject it up front instead.
@@ -229,7 +227,7 @@ func (e *Engine) AddFromTorrentFile(ctx context.Context, ownerID int64, torrentB
 	}
 
 	if err := e.db.SetTorrentTrackers(ctx, rec.ID, trackerURLs); err != nil {
-		_ = e.Delete(ctx, rec.ID, true)
+		_ = e.deleteLocked(ctx, rec.ID, true)
 		return nil, err
 	}
 
@@ -238,13 +236,9 @@ func (e *Engine) AddFromTorrentFile(ctx context.Context, ownerID int64, torrentB
 		_ = e.db.UpdateTorrentStatus(ctx, rec.ID, db.StatusError, err.Error(), nil)
 		return nil, err
 	}
-	tt.DownloadAll()
-
-	e.mu.Lock()
-	e.byID[rec.ID] = &liveTorrent{tt: tt}
-	e.mu.Unlock()
-	go e.watchCompletion(rec.ID, tt)
-
+	if err := e.start(ctx, rec, tt); err != nil {
+		return nil, err
+	}
 	return e.view(rec), nil
 }
 
@@ -258,7 +252,10 @@ func (e *Engine) addFromMetaFile(metaPath, dataDir string) (*torrent.Torrent, er
 	if policy, err := e.policy(context.Background()); err == nil {
 		spec.Trackers = filterTrackers(spec.Trackers, policy)
 	}
-	spec.Storage = storage.NewFile(dataDir)
+	// Let the file store infer finished files and recheck remaining .part
+	// pieces. A persistent per-torrent completion DB stays locked after
+	// Drop and can suppress checks for pieces marked incomplete on reopen.
+	spec.Storage = storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: dataDir})
 	tt, _, err := e.client.AddTorrentSpec(spec)
 	if err != nil {
 		return nil, err
@@ -267,16 +264,47 @@ func (e *Engine) addFromMetaFile(metaPath, dataDir string) (*torrent.Torrent, er
 	return tt, nil
 }
 
-func (e *Engine) watchCompletion(id int64, tt *torrent.Torrent) {
-	select {
-	case <-tt.Complete().On():
-		now := time.Now().UTC()
-		_ = e.db.UpdateTorrentStatus(context.Background(), id, db.StatusSeeding, "", &now)
-	case <-tt.Closed():
+func (e *Engine) start(ctx context.Context, rec *db.Torrent, tt *torrent.Torrent) error {
+	tt.DownloadAll()
+	complete := tt.Complete().Bool()
+	if !complete && (rec.Status != db.StatusDownloading || rec.CompletedAt != nil) {
+		if err := e.db.UpdateTorrentStatus(ctx, rec.ID, db.StatusDownloading, "", nil); err != nil {
+			tt.Drop()
+			return err
+		}
 	}
+	e.mu.Lock()
+	e.byID[rec.ID] = &liveTorrent{tt: tt}
+	e.mu.Unlock()
+	if complete {
+		if rec.Status == db.StatusSeeding && rec.CompletedAt != nil {
+			return nil
+		}
+		return e.markComplete(rec.ID, tt)
+	}
+	go func() {
+		select {
+		case <-tt.Complete().On():
+			_ = e.markComplete(rec.ID, tt)
+		case <-tt.Closed():
+		}
+	}()
+	return nil
+}
+
+func (e *Engine) markComplete(id int64, tt *torrent.Torrent) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if lt := e.byID[id]; lt == nil || lt.tt != tt {
+		return nil
+	}
+	now := time.Now().UTC()
+	return e.db.UpdateTorrentStatus(context.Background(), id, db.StatusSeeding, "", &now)
 }
 
 func (e *Engine) Pause(ctx context.Context, id int64) error {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
 	e.mu.Lock()
 	lt, ok := e.byID[id]
 	if ok {
@@ -291,6 +319,8 @@ func (e *Engine) Pause(ctx context.Context, id int64) error {
 }
 
 func (e *Engine) Resume(ctx context.Context, id int64) error {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
 	rec, err := e.db.GetTorrentByID(ctx, id)
 	if err != nil {
 		return err
@@ -299,30 +329,24 @@ func (e *Engine) Resume(ctx context.Context, id int64) error {
 	_, exists := e.byID[id]
 	e.mu.Unlock()
 	if exists {
-		if rec.CompletedAt != nil {
-			return e.db.UpdateTorrentStatus(ctx, id, db.StatusSeeding, "", nil)
-		}
-		return e.db.UpdateTorrentStatus(ctx, id, db.StatusDownloading, "", nil)
+		return nil
 	}
 	tt, err := e.addFromMetaFile(rec.MetaPath, rec.DataPath)
 	if err != nil {
 		_ = e.db.UpdateTorrentStatus(ctx, id, db.StatusError, err.Error(), nil)
 		return err
 	}
-	tt.DownloadAll()
-	e.mu.Lock()
-	e.byID[id] = &liveTorrent{tt: tt}
-	e.mu.Unlock()
-	go e.watchCompletion(id, tt)
-
-	if tt.Info() != nil && tt.BytesCompleted() >= tt.Length() && tt.Length() > 0 {
-		now := time.Now().UTC()
-		return e.db.UpdateTorrentStatus(ctx, id, db.StatusSeeding, "", &now)
-	}
-	return e.db.UpdateTorrentStatus(ctx, id, db.StatusDownloading, "", nil)
+	return e.start(ctx, rec, tt)
 }
 
 func (e *Engine) Delete(ctx context.Context, id int64, removeData bool) error {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	return e.deleteLocked(ctx, id, removeData)
+}
+
+// Keep the owner/hash paths reserved through cleanup, including quota evictions.
+func (e *Engine) deleteLocked(ctx context.Context, id int64, removeData bool) error {
 	rec, err := e.db.GetTorrentByID(ctx, id)
 	if err != nil {
 		return err
@@ -404,12 +428,14 @@ func (e *Engine) view(rec *db.Torrent) *TorrentView {
 	if total > 0 {
 		progress = float64(completed) / float64(total)
 	}
-	complete := total > 0 && completed >= total
-	if complete && rec.Status == db.StatusDownloading {
-		now := time.Now().UTC()
-		_ = e.db.UpdateTorrentStatus(context.Background(), rec.ID, db.StatusSeeding, "", &now)
+	// BytesCompleted includes unverified chunks. Only Complete signals
+	// that hashing and promotion of the final files have finished.
+	complete := tt.Complete().Bool()
+	if complete {
 		v.Status = db.StatusSeeding
-		v.CompletedAt = &now
+	} else {
+		v.Status = db.StatusDownloading
+		v.CompletedAt = nil
 	}
 	v.Stats = LiveStats{
 		Progress:       progress,

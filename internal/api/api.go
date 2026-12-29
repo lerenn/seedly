@@ -464,7 +464,7 @@ func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "get failed")
 		return
 	}
-	if !view.Stats.Complete && view.Status != db.StatusSeeding && view.CompletedAt == nil {
+	if !view.Stats.Complete {
 		writeError(w, http.StatusConflict, "torrent not complete")
 		return
 	}

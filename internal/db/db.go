@@ -334,8 +334,9 @@ func scanTorrents(rows *sql.Rows) ([]Torrent, error) {
 
 func (d *DB) UpdateTorrentStatus(ctx context.Context, id int64, status TorrentStatus, errMsg string, completedAt *time.Time) error {
 	_, err := d.SQL.ExecContext(ctx, `
-		UPDATE torrents SET status = ?, error_message = ?, completed_at = COALESCE(?, completed_at) WHERE id = ?`,
-		string(status), errMsg, nullTime(completedAt), id,
+		UPDATE torrents SET status = ?, error_message = ?, completed_at =
+			CASE WHEN ? = 'downloading' THEN NULL ELSE COALESCE(?, completed_at) END WHERE id = ?`,
+		string(status), errMsg, string(status), nullTime(completedAt), id,
 	)
 	return err
 }

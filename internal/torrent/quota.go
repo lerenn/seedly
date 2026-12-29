@@ -119,7 +119,7 @@ func (e *Engine) makeRoom(ctx context.Context, ownerID, incoming int64, name str
 		return fmt.Errorf("%q (%d bytes) is too large for this seedbox: no more torrents can be removed to make room within the %d byte quota", name, incoming, q.Max)
 	}
 	for _, v := range victims {
-		if err := e.Delete(ctx, v.id, true); err != nil {
+		if err := e.deleteLocked(ctx, v.id, true); err != nil {
 			return fmt.Errorf("evict torrent %d: %w", v.id, err)
 		}
 	}

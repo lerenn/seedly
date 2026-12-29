@@ -97,11 +97,15 @@ export function FileManager({ torrentId, zipUrl }: { torrentId: number; zipUrl?:
     return (
       <section className="file-manager">
         <h3>Files</h3>
-        <div className="fm-downloads">
-          <a className="button" href={api.fileDownloadUrl(torrentId, join('/', only.name))} download>
-            Download
-          </a>
-        </div>
+        {zipUrl ? (
+          <div className="fm-downloads">
+            <a className="button" href={api.fileDownloadUrl(torrentId, join('/', only.name))} download>
+              Download
+            </a>
+          </div>
+        ) : (
+          <p className="muted">Download available after verification.</p>
+        )}
       </section>
     )
   }
